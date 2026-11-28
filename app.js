@@ -2,7 +2,7 @@
 /* =========================================================
    Escala – Irmãos Operadores de Som (app separado)
    Dados salvos no navegador (localStorage) — chave própria,
-   não mistura com os apps da Porta e do Estacionamento.
+   não mistura com os outros apps.
    ========================================================= */
 const STORAGE_KEY = 'escalaSom.v1';
 const LAST_KEY = 'escalaSom.ultima';
@@ -10,9 +10,9 @@ const CACHE_PREFIXO = 'escala-som-v';
 const APP_ID = 'som';
 const DIA_MS = 864e5;
 const DIAS_CURTOS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const DIAS_NOMES = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
-const ID_TODOS = 'todos';
 
 /* ---------- utilidades ---------- */
 const mod = (a, n) => ((a % n) + n) % n;
@@ -63,12 +63,24 @@ function dadosPadrao() {
         ciclo: [[['WILLIAM']]]
       },
       {
-        id: 'jovens', nome: 'Domingo – Culto de Jovens ', curto: 'Jovens', rotulo: 'Domingo – Jovens', dia: 0, ordem: 0,
+        id: 'jovens', nome: 'Domingo – Culto de Jovens', curto: 'Jovens', rotulo: 'Domingo – Jovens', dia: 0, ordem: 0,
         posicoes: posicoes(1), dataBase: '2026-07-05',
         ciclo: [[['PIETRO']], [['RAFAEL']], [['JOÃO']], [['WILLIAM']]]
       }
     ]
   };
+}
+
+/* Ajusta dados salvos por versões anteriores:
+   nome sem "(RJM)" e ordem das abas (Domingo Oficial antes do Jovens) */
+const ORDEM_ABAS = ['quinta', 'sabado', 'domingo', 'jovens'];
+function ajustarDados(d) {
+  d.escalas.forEach(e => { if (e.nome) e.nome = e.nome.replace(/\s*\(RJM\)/, ''); });
+  d.escalas.sort((a, b) => {
+    const ia = ORDEM_ABAS.indexOf(a.id), ib = ORDEM_ABAS.indexOf(b.id);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  return d;
 }
 
 /* ---------- persistência ---------- */
@@ -82,18 +94,6 @@ function carregar() {
   } catch (e) { console.warn('Falha ao ler dados salvos', e); }
   const d = dadosPadrao();
   salvar(d);
-  return d;
-}
-
-/* Ajusta dados salvos por versões anteriores:
-   nome sem "(RJM)" e ordem das abas (Domingo Oficial antes do Jovens) */
-const ORDEM_ABAS = ['quinta', 'sabado', 'domingo', 'jovens'];
-function ajustarDados(d) {
-  d.escalas.forEach(e => { if (e.nome) e.nome = e.nome.replace(/\s*\(RJM\)/, ''); });
-  d.escalas.sort((a, b) => {
-    const ia = ORDEM_ABAS.indexOf(a.id), ib = ORDEM_ABAS.indexOf(b.id);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-  });
   return d;
 }
 
@@ -118,7 +118,7 @@ function datasDoPeriodo(e, ano, mes /* null = ano todo */) {
   return out;
 }
 
-/* Todos os cultos do mês em ordem de data (no domingo: Jovens antes do Oficial) */
+/* Todos os cultos do mês (usado só na exportação do Excel); no domingo, Jovens antes do Oficial */
 function cultosDoMes(escalas, ano, mes) {
   const out = [];
   escalas.forEach(e => datasDoPeriodo(e, ano, mes).forEach(t => out.push({ t, e })));
@@ -137,15 +137,28 @@ const state = {
   adm: false
 };
 
-(function escolherEscalaInicial() {
+/* Escala do próximo culto (hoje ou o primeiro depois de hoje) */
+function escalaDoProximoCulto() {
+  const h = hojeUTC();
+  let melhor = null, menor = Infinity;
+  state.dados.escalas.forEach(e => {
+    const dif = mod(e.dia - new Date(h).getUTCDay(), 7);
+    if (dif < menor) { menor = dif; melhor = e.id; }
+  });
+  return melhor || state.dados.escalas[0].id;
+}
+
+/* Abre pelo link (?escala=), senão a última aba usada, senão a do próximo culto */
+function escolherEscalaInicial() {
   const param = new URLSearchParams(location.search).get('escala');
-  const ids = [ID_TODOS].concat(state.dados.escalas.map(e => e.id));
+  const ids = state.dados.escalas.map(e => e.id);
   if (param && ids.includes(param)) state.escId = param;
   else if (ids.includes(localStorage.getItem(LAST_KEY))) state.escId = localStorage.getItem(LAST_KEY);
-  else state.escId = ID_TODOS;
-})();
+  else state.escId = escalaDoProximoCulto();
+}
+escolherEscalaInicial();
 
-const escAtual = () => state.dados.escalas.find(e => e.id === state.escId) || null;
+const escAtual = () => state.dados.escalas.find(e => e.id === state.escId) || state.dados.escalas[0];
 
 /* ---------- render ---------- */
 const $ = id => document.getElementById(id);
@@ -158,9 +171,8 @@ function render() {
 }
 
 function renderAbas() {
-  const abas = [{ id: ID_TODOS, nome: 'Todos os cultos' }].concat(state.dados.escalas);
-  $('abas').innerHTML = abas.map(e =>
-    `<button class="aba ${e.id === state.escId ? 'ativa' : ''}" data-id="${esc(e.id)}">${esc(e.nome)}</button>`
+  $('abas').innerHTML = state.dados.escalas.map(e =>
+    `<button class="aba ${e.id === escAtual().id ? 'ativa' : ''}" data-id="${esc(e.id)}">${esc(e.nome)}</button>`
   ).join('');
 }
 
@@ -189,18 +201,11 @@ function cardHTML(e, t, h, proximo, rotulo) {
 function renderLista() {
   const e = escAtual();
   const h = hojeUTC();
-  let itens;
-  if (!e) {
-    $('tituloEscala').textContent = 'Todos os cultos';
-    itens = cultosDoMes(state.dados.escalas, state.ano, state.mes);
-  } else {
-    $('tituloEscala').textContent = e.nome;
-    itens = datasDoPeriodo(e, state.ano, state.mes).map(t => ({ t, e }));
-  }
-  const proximo = (itens.find(x => x.t >= h) || {}).t;
-  $('lista').innerHTML = itens.map(x =>
-    cardHTML(x.e, x.t, h, proximo, e ? DIAS_CURTOS[x.e.dia] : x.e.rotulo)
-  ).join('') || '<div class="vazio">Nenhum culto neste mês.</div>';
+  $('tituloEscala').textContent = e.nome;
+  const datas = datasDoPeriodo(e, state.ano, state.mes);
+  const proximo = datas.find(t => t >= h);
+  $('lista').innerHTML = datas.map(t => cardHTML(e, t, h, proximo, DIAS_CURTOS[e.dia])).join('')
+    || '<div class="vazio">Nenhum culto neste mês.</div>';
 }
 
 /* ---------- ADM ---------- */
@@ -234,16 +239,17 @@ function blocoCiclo(e) {
 }
 
 function blocoGeral() {
+  const e = escAtual();
   return `
     <h3>Exportar / Importar</h3>
     <div class="acoes">
-      ${escAtual() ? `<button class="sec" id="admXlsx">Exportar Excel – ${esc(escAtual().curto)} ${state.ano}</button>` : ''}
+      <button class="sec" id="admXlsx">Exportar Excel – ${esc(e.curto)} ${state.ano}</button>
       <button class="sec" id="admXlsxTodas">Exportar Excel – todos os cultos ${state.ano}</button>
       <button class="sec" id="admJson">Exportar JSON (backup)</button>
       <label class="sec arquivo">Importar JSON<input type="file" id="admImport" accept=".json,application/json" hidden></label>
     </div>
     <h3>Links diretos</h3>
-    <div class="links">${[{ id: ID_TODOS, nome: 'Todos os cultos' }].concat(state.dados.escalas).map(x => {
+    <div class="links">${state.dados.escalas.map(x => {
       const url = `${location.origin}${location.pathname}?escala=${x.id}`;
       return `<div><span>${esc(x.nome)}</span><button class="mini" data-copy="${esc(url)}">Copiar link</button></div>`;
     }).join('')}</div>
@@ -257,13 +263,6 @@ function renderAdm() {
   if (!state.adm) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
   const e = escAtual();
-  if (!e) {
-    box.innerHTML = `
-      <h2>Administração</h2>
-      <p class="ajuda">Para editar os irmãos, abra a aba de uma escala (Quinta, Sábado, Domingo ou Jovens).</p>
-      ${blocoGeral()}`;
-    return;
-  }
   box.innerHTML = `
     <h2>Administração — ${esc(e.nome)}</h2>
     <label class="campo">Data do 1º culto do ciclo (Semana 1)
@@ -325,7 +324,7 @@ function linhasTodos(escalas, ano) {
     const itens = cultosDoMes(escalas, ano, m);
     if (!itens.length) continue;
     out.push({ cab: true, valores: ['Data', 'Culto', 'Som'] });
-    itens.forEach(x => out.push({ cab: false, valores: [fmtData(x.t), x.e.rotulo, nomesDoDia(x.e, x.t)] }));
+    itens.forEach(x => out.push({ cab: false, valores: [fmtData(x.t), x.e.rotulo || DIAS_NOMES[x.e.dia], nomesDoDia(x.e, x.t)] }));
   }
   return out;
 }
@@ -426,16 +425,16 @@ document.addEventListener('click', ev => {
     navigator.clipboard?.writeText(b.dataset.copy).then(() => alert('Link copiado!'), () => prompt('Copie o link:', b.dataset.copy));
     return;
   }
-  if (b.dataset.del !== undefined && e) {
+  if (b.dataset.del !== undefined) {
     if (e.ciclo.length <= 1) return alert('O ciclo precisa ter pelo menos 1 semana.');
     if (!lerFormulario(e)) return;
     e.ciclo.splice(+b.dataset.del, 1); persistir(); return;
   }
-  if (b.dataset.add !== undefined && e) {
+  if (b.dataset.add !== undefined) {
     if (!lerFormulario(e)) return;
     e.ciclo.push(e.posicoes.map(() => [])); persistir(); return;
   }
-  if (b.dataset.gerar !== undefined && e) {
+  if (b.dataset.gerar !== undefined) {
     const nomes = $('admNomes').value.split('\n').map(x => x.trim()).filter(Boolean);
     if (!nomes.length) return alert('Informe os nomes.');
     if (!confirm(`Substituir o ciclo atual por um rodízio de ${nomes.length} irmão(s)?`)) return;
@@ -452,16 +451,16 @@ document.addEventListener('click', ev => {
       if (prompt('Senha do ADM:') === state.dados.pin) { state.adm = true; render(); $('adm').scrollIntoView({ behavior: 'smooth' }); }
       else alert('Senha incorreta.');
       break;
-    case 'admSalvar': if (e && lerFormulario(e)) { persistir(); alert('Alterações salvas.'); } break;
+    case 'admSalvar': if (lerFormulario(e)) { persistir(); alert('Alterações salvas.'); } break;
     case 'admRestaurar': {
-      if (!e) break;
       if (!confirm(`Restaurar "${e.nome}" para os dados originais? As alterações desta escala serão perdidas.`)) return;
       const orig = dadosPadrao().escalas.find(x => x.id === e.id);
       const i = state.dados.escalas.findIndex(x => x.id === e.id);
-      state.dados.escalas[i] = orig; persistir(); break;
+      if (orig) { state.dados.escalas[i] = orig; persistir(); }
+      break;
     }
     case 'admXlsx':
-      if (e) exportarExcel([{ nome: e.curto, linhas: linhasEscala(e, state.ano), larguras: [12, 30] }],
+      exportarExcel([{ nome: e.curto, linhas: linhasEscala(e, state.ano), larguras: [12, 30] }],
         `Som_${e.curto}_${state.ano}`);
       break;
     case 'admXlsxTodas':
@@ -489,11 +488,11 @@ document.addEventListener('change', ev => {
   rd.onload = () => {
     try {
       const d = JSON.parse(rd.result);
-      if (!d || !Array.isArray(d.escalas)) throw new Error('formato inválido');
+      if (!d || !Array.isArray(d.escalas) || !d.escalas.length) throw new Error('formato inválido');
       if (d.app !== APP_ID) throw new Error('este arquivo não é do app dos Operadores de Som');
       if (!confirm('Substituir todos os dados do app por este arquivo?')) return;
       state.dados = ajustarDados(d);
-      if (state.escId !== ID_TODOS && !d.escalas.some(x => x.id === state.escId)) state.escId = ID_TODOS;
+      if (!d.escalas.some(x => x.id === state.escId)) state.escId = d.escalas[0].id;
       persistir(); alert('Dados importados.');
     } catch (err) { alert('Arquivo JSON inválido: ' + err.message); }
   };
